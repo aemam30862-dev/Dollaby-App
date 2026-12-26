@@ -471,7 +471,13 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       .limit(1);
     const cred = credRows[0];
     if (!cred) {
-      res.status(401).json({ error: 'هذا الحساب مسجل عبر Google. يرجى الضغط على المتابعة بحساب Google.' });
+      const isNativeLogin =
+        String(req.headers['x-dolaby-client'] || '').trim().toLowerCase() === 'capacitor';
+      res.status(401).json({
+        error: isNativeLogin
+          ? 'هذا الحساب مسجل عبر Google ولا توجد له كلمة مرور للتطبيق بعد. افتح dolaby-1.ai.studio من المتصفح، سجّل دخول بجوجل، ثم اضغط «تغيير كلمة المرور» لإنشاء كلمة مرور واستخدمها هنا.'
+          : 'هذا الحساب مسجل عبر Google. يرجى الضغط على المتابعة بحساب Google.',
+      });
       return;
     }
 
@@ -617,6 +623,21 @@ app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
   }
 });
 
+app.get('/api/auth/password-status', requireAuth, async (req: AuthRequest, res: Response) => {
+  const actor = requireDbUser(req, res);
+  if (!actor) return;
+  try {
+    const credRows = await db
+      .select({ uid: userCredentials.uid })
+      .from(userCredentials)
+      .where(eq(userCredentials.uid, actor.uid))
+      .limit(1);
+    res.json({ hasPassword: Boolean(credRows[0]) });
+  } catch (err) {
+    dbError(res, err, 'تعذر التحقق من حالة كلمة المرور.');
+  }
+});
+
 app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res: Response) => {
   const actor = requireDbUser(req, res);
   if (!actor) return;
@@ -634,22 +655,52 @@ app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res:
       .where(eq(userCredentials.uid, actor.uid))
       .limit(1);
     const cred = credRows[0];
+    const now = new Date().toISOString();
+
     if (!cred) {
-      res.status(400).json({
-        error: 'هذا الحساب مسجل عبر Google ولا يملك كلمة مرور محلية لتغييرها.',
+      // Allow setting a first-time password only when verified by Firebase Google Sign-In ID token
+      if (!req.authToken) {
+        res.status(400).json({
+          error: 'هذا الحساب مسجل عبر Google. يرجى تسجيل الدخول بجوجل من المتصفح أولاً لإنشاء كلمة مرور.',
+        });
+        return;
+      }
+      const { hash, salt } = hashPassword(newPassword);
+      await db
+        .insert(userCredentials)
+        .values({
+          uid: actor.uid,
+          email: actor.email.toLowerCase(),
+          passwordHash: hash,
+          salt,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing({ target: userCredentials.uid });
+
+      await recordAuditLog({
+        userId: actor.uid,
+        userName: actor.fullName,
+        userRole: actor.role,
+        action: 'auth.password_created',
+        entityType: 'users',
+        entityId: actor.uid,
       });
+
+      res.json({ ok: true, created: true });
       return;
     }
+
     if (!verifyPassword(currentPassword, cred.passwordHash, cred.salt)) {
       res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
       return;
     }
 
     const { hash, salt } = hashPassword(newPassword);
-    const now = new Date().toISOString();
     const currentCookie = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
     const currentHash =
-      currentCookie && currentCookie.startsWith('dlb_') ? sha256Hex(currentCookie) : null;
+      req.sessionTokenHash ||
+      (currentCookie && currentCookie.startsWith('dlb_') ? sha256Hex(currentCookie) : null);
 
     await db.transaction(async (tx) => {
       await tx
@@ -672,7 +723,7 @@ app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res:
       entityId: actor.uid,
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, created: false });
   } catch (err) {
     dbError(res, err, 'تعذر تغيير كلمة المرور.');
   }

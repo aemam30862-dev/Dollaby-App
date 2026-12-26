@@ -55,11 +55,29 @@ jobs:
       - name: Install project dependencies with Bun
         run: bun install --frozen-lockfile || bun install
 
+      - name: Detect valid native FCM config
+        id: fcm
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          ENABLED="false"
+          if [ -n "$ANDROID_GOOGLE_SERVICES_JSON" ]; then
+            if node -e "const d = JSON.parse(process.env.ANDROID_GOOGLE_SERVICES_JSON); if (!d || !d.project_info || !Array.isArray(d.client)) process.exit(1);" 2>/dev/null; then
+              ENABLED="true"
+            else
+              echo "WARNING: ANDROID_GOOGLE_SERVICES_JSON is invalid JSON; disabling native FCM registration to prevent startup crash."
+            fi
+          else
+            echo "No ANDROID_GOOGLE_SERVICES_JSON secret found; building APK with in-app notifications (no FCM crash)."
+          fi
+          echo "enabled=$ENABLED" >> "$GITHUB_OUTPUT"
+
       - name: Build web bundle for native Android
         env:
           VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://dolaby-1.ai.studio' }}
+          VITE_NATIVE_FCM_ENABLED: ${{ steps.fcm.outputs.enabled }}
         run: |
-          echo "Building with VITE_API_BASE_URL=$VITE_API_BASE_URL"
+          echo "Building with VITE_API_BASE_URL=$VITE_API_BASE_URL VITE_NATIVE_FCM_ENABLED=$VITE_NATIVE_FCM_ENABLED"
           bun run build
 
       - name: Add and sync Capacitor Android project

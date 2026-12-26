@@ -7,7 +7,18 @@ import { getNativePlatform, isNativeApp } from './apiConfig';
 let currentFcmToken: string | null = null;
 let listenersBound = false;
 let initializedChrome = false;
+let registrationAttempted = false;
 let pendingOpenOrderHandler: ((orderId: string | null) => void) | null = null;
+
+/**
+ * Native FCM registration on Android calls FirebaseMessaging.getInstance(),
+ * which throws a fatal uncaught IllegalStateException if android/app/google-services.json
+ * is not bundled inside the APK. Only enable native registration when the build
+ * verified a valid google-services.json and set VITE_NATIVE_FCM_ENABLED=true.
+ */
+export function isNativeFcmEnabled(): boolean {
+  return import.meta.env.VITE_NATIVE_FCM_ENABLED === 'true';
+}
 
 export async function initNativeAppChrome(): Promise<void> {
   if (!isNativeApp() || initializedChrome) return;
@@ -30,6 +41,18 @@ export async function setupNativePushNotifications(
 ): Promise<{ ok: boolean; message?: string }> {
   if (!isNativeApp()) return { ok: false };
   pendingOpenOrderHandler = onOpenOrder;
+
+  if (!isNativeFcmEnabled()) {
+    return {
+      ok: false,
+      message: 'إشعارات الخلفية غير مفعلة في نسخة التطبيق الحالية؛ ستعمل التنبيهات داخل التطبيق.',
+    };
+  }
+
+  if (registrationAttempted) {
+    return { ok: true };
+  }
+  registrationAttempted = true;
 
   try {
     const platform = getNativePlatform();
@@ -63,6 +86,7 @@ export async function setupNativePushNotifications(
       });
 
       await PushNotifications.addListener('registrationError', (err) => {
+        registrationAttempted = false;
         console.warn('Native FCM registration error:', err.error);
       });
 
@@ -78,6 +102,7 @@ export async function setupNativePushNotifications(
       permStatus = await PushNotifications.requestPermissions();
     }
     if (permStatus.receive !== 'granted') {
+      registrationAttempted = false;
       return {
         ok: false,
         message: 'يرجى السماح بإذن الإشعارات من إعدادات الهاتف لتصلك الطلبات فوراً.',
@@ -87,6 +112,7 @@ export async function setupNativePushNotifications(
     await PushNotifications.register();
     return { ok: true };
   } catch (err) {
+    registrationAttempted = false;
     return {
       ok: false,
       message: err instanceof Error ? err.message : 'تعذر تفعيل إشعارات الأندرويد حالياً.',
@@ -95,7 +121,8 @@ export async function setupNativePushNotifications(
 }
 
 export async function unregisterNativePushToken(): Promise<void> {
-  if (!isNativeApp() || !currentFcmToken) return;
+  registrationAttempted = false;
+  if (!isNativeApp() || !isNativeFcmEnabled() || !currentFcmToken) return;
   const tokenToRemove = currentFcmToken;
   currentFcmToken = null;
   try {

@@ -16,9 +16,11 @@ import {
   setupNativePushNotifications,
   unregisterNativePushToken,
 } from './lib/nativePush';
+import { isNativeApp } from './lib/apiConfig';
 import {
   changeOwnPassword,
   claimInitialSuperAdmin,
+  fetchOwnPasswordStatus,
   logoutUser,
   restoreManualSession,
   syncCurrentAuthUser,
@@ -124,6 +126,10 @@ export default function App() {
   const [catalog, setCatalog] = useState<ClothingItem[]>([]);
   const [pricingVersions, setPricingVersions] = useState<PricingVersion[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const ordersRef = useRef<OrderRecord[]>([]);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
   const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
   const [wallet, setWallet] = useState<WalletAccount | null>(null);
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
@@ -163,6 +169,7 @@ export default function App() {
   const [passBusy, setPassBusy] = useState(false);
   const [passError, setPassError] = useState<string | null>(null);
   const [passSuccess, setPassSuccess] = useState<string | null>(null);
+  const [hasLocalPassword, setHasLocalPassword] = useState(true);
 
   const pulseInitRef = useRef(false);
   const seenNotifIdRef = useRef<string | null>(null);
@@ -463,19 +470,22 @@ export default function App() {
   // Keep background Web Push (web/PWA) or native FCM (Capacitor APK) bound to signed-in account
   useEffect(() => {
     if (!user || (user.role === 'customer' && !user.profileCompleted)) return;
-    void syncExistingPushSubscriptionSilently();
-    void setupNativePushNotifications((orderId) => {
-      void loadWorkspaceData(false, true);
-      if (orderId) {
-        const found = orders.find((o) => o.id === orderId);
-        if (found) {
-          setSelectedOrder(found);
-          return;
+    if (isNativeApp()) {
+      void setupNativePushNotifications((orderId) => {
+        void loadWorkspaceData(false, true);
+        if (orderId) {
+          const found = ordersRef.current.find((o) => o.id === orderId);
+          if (found) {
+            setSelectedOrder(found);
+            return;
+          }
         }
-      }
-      setActiveSection('notifications');
-    });
-  }, [user?.uid, user?.profileCompleted, user?.role, orders, loadWorkspaceData]);
+        setActiveSection('notifications');
+      });
+    } else {
+      void syncExistingPushSubscriptionSilently();
+    }
+  }, [user?.uid, user?.profileCompleted, user?.role, loadWorkspaceData]);
 
   // Handle clicks on background push notifications (open order directly)
   useEffect(() => {
@@ -556,13 +566,20 @@ export default function App() {
     }
     setPassBusy(true);
     try {
-      await changeOwnPassword(curPass, newPass);
-      setPassSuccess('تم تغيير كلمة المرور بنجاح وتم تأمين حسابك وإغلاق الجلسات القديمة.');
+      const result = await changeOwnPassword(hasLocalPassword ? curPass : '', newPass);
+      if (result.created) {
+        setHasLocalPassword(true);
+        setPassSuccess(
+          'تم إنشاء كلمة المرور بنجاح! تقدر الآن تسجّل دخول في تطبيق الأندرويد ببريدك الإلكتروني أو رقم التلفون وهذه الكلمة.'
+        );
+      } else {
+        setPassSuccess('تم تغيير كلمة المرور بنجاح وتم تأمين حسابك وإغلاق الجلسات القديمة.');
+      }
       setCurPass('');
       setNewPass('');
       setConfirmPass('');
     } catch (err) {
-      setPassError(err instanceof Error ? err.message : 'تعذر تغيير كلمة المرور.');
+      setPassError(err instanceof Error ? err.message : 'تعذر حفظ كلمة المرور.');
     } finally {
       setPassBusy(false);
     }
@@ -651,7 +668,11 @@ export default function App() {
         setCurPass('');
         setNewPass('');
         setConfirmPass('');
+        setHasLocalPassword(true);
         setPasswordModalOpen(true);
+        void fetchOwnPasswordStatus()
+          .then((s) => setHasLocalPassword(s.hasPassword))
+          .catch(() => {});
       }}
     >
       {liveToast && (
@@ -982,9 +1003,13 @@ export default function App() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-[#0F2540]">تغيير كلمة المرور</h3>
+                <h3 className="text-base font-bold text-[#0F2540]">
+                  {hasLocalPassword ? 'تغيير كلمة المرور' : 'إنشاء كلمة مرور للتطبيق'}
+                </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  لحماية حسابك، سيتم إغلاق أي جلسات قديمة على الأجهزة الأخرى.
+                  {hasLocalPassword
+                    ? 'لحماية حسابك، سيتم إغلاق أي جلسات قديمة على الأجهزة الأخرى.'
+                    : 'حسابك مسجل عبر Google — أنشئ كلمة مرور لتسجيل الدخول مباشرة في تطبيق الأندرويد.'}
                 </p>
               </div>
               <button
@@ -1007,16 +1032,18 @@ export default function App() {
               />
             )}
             <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-[#0F2540] mb-1">كلمة المرور الحالية</label>
-                <input
-                  type="password"
-                  required
-                  value={curPass}
-                  onChange={(e) => setCurPass(e.target.value)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
-                />
-              </div>
+              {hasLocalPassword && (
+                <div>
+                  <label className="block font-semibold text-[#0F2540] mb-1">كلمة المرور الحالية</label>
+                  <input
+                    type="password"
+                    required
+                    value={curPass}
+                    onChange={(e) => setCurPass(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-[#0F2540] mb-1">كلمة المرور الجديدة</label>
                 <input

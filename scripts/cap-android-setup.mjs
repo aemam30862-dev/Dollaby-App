@@ -64,9 +64,17 @@ if (fs.existsSync(stringsPath)) {
 // Optional: inject google-services.json from env secret for native FCM push
 const googleServices = (process.env.ANDROID_GOOGLE_SERVICES_JSON || '').trim();
 if (googleServices) {
-  const gsPath = path.join(root, 'android', 'app', 'google-services.json');
-  fs.writeFileSync(gsPath, googleServices, 'utf8');
-  console.log('Wrote android/app/google-services.json for native FCM.');
+  try {
+    const parsed = JSON.parse(googleServices);
+    if (!parsed || !parsed.project_info || !Array.isArray(parsed.client)) {
+      throw new Error('Missing project_info or client array');
+    }
+    const gsPath = path.join(root, 'android', 'app', 'google-services.json');
+    fs.writeFileSync(gsPath, googleServices, 'utf8');
+    console.log('Wrote validated android/app/google-services.json for native FCM.');
+  } catch (err) {
+    console.warn('Skipping invalid ANDROID_GOOGLE_SERVICES_JSON:', err instanceof Error ? err.message : err);
+  }
 }
 
 // Generate launcher mipmap PNGs from public/pwa-512x512.png if ImageMagick or Pillow is present

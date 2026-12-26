@@ -257,15 +257,28 @@ export async function requestPasswordReset(
   );
 }
 
+export async function fetchOwnPasswordStatus(): Promise<{ hasPassword: boolean }> {
+  const res = await authFetch('/api/auth/password-status', {
+    method: 'GET',
+  });
+  return await parseJsonOrThrow<{ hasPassword: boolean }>(
+    res,
+    'تعذر التحقق من حالة كلمة المرور.'
+  );
+}
+
 export async function changeOwnPassword(
   currentPassword: string,
   newPassword: string
-): Promise<void> {
+): Promise<{ ok: boolean; created?: boolean }> {
   const res = await authFetch('/api/auth/change-password', {
     method: 'POST',
     body: JSON.stringify({ currentPassword, newPassword }),
   });
-  await parseJsonOrThrow<{ ok: boolean }>(res, 'تعذر تغيير كلمة المرور.');
+  return await parseJsonOrThrow<{ ok: boolean; created?: boolean }>(
+    res,
+    'تعذر حفظ كلمة المرور.'
+  );
 }
 
 export async function resetUserPasswordByAdmin(uid: string): Promise<{
