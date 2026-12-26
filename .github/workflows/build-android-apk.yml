@@ -1,0 +1,66 @@
+name: Build DOLABY Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Live DOLABY Backend HTTPS URL'
+        required: false
+        default: 'https://dolaby-1.ai.studio'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Python Pillow for icon generation
+        run: python3 -m pip install --quiet pillow || true
+
+      - name: Install project dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web bundle for native Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://dolaby-1.ai.studio' }}
+        run: npm run build
+
+      - name: Add and sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android permissions, Arabic name, icons, and optional FCM
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: node scripts/cap-android-setup.mjs
+
+      - name: Compile Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload DOLABY APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dolaby-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30

@@ -1,0 +1,225 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function role() {
+      return request.auth.token.role != null ? request.auth.token.role : userDoc().role;
+    }
+
+    function isActive() {
+      return isSignedIn() && (userDoc().status == 'active');
+    }
+
+    function isSuperAdmin() {
+      return isActive() && role() == 'super_admin';
+    }
+
+    function isStaff() {
+      return isActive() && role() in [
+        'delivery_rep',
+        'customer_service',
+        'operations_employee',
+        'ironing_employee',
+        'quality_control',
+        'flyer_manager',
+        'delivery_manager',
+        'accountant',
+        'operations_manager',
+        'super_admin'
+      ];
+    }
+
+    function isOpsManager() {
+      return isActive() && role() in ['operations_manager', 'super_admin'];
+    }
+
+    function isFinance() {
+      return isActive() && role() in ['accountant', 'super_admin'];
+    }
+
+    function isFlyerMgr() {
+      return isActive() && role() in ['flyer_manager', 'operations_manager', 'super_admin'];
+    }
+
+    function isDeliveryMgr() {
+      return isActive() && role() in ['delivery_manager', 'operations_manager', 'super_admin'];
+    }
+
+    function isSupport() {
+      return isActive() && role() in ['customer_service', 'operations_manager', 'super_admin'];
+    }
+
+    // Users: Self-registration strictly locked to role == 'customer' (no self-escalation!)
+    match /users/{uid} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == uid || isSuperAdmin() || isSupport() || isDeliveryMgr() || isFinance()
+      );
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'customer'
+        && request.resource.data.status == 'active';
+      allow update: if isSuperAdmin()
+        || (request.auth.uid == uid
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.status == resource.data.status);
+      allow delete: if false;
+    }
+
+    match /customers/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isStaff());
+      allow create: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin() || isSupport());
+      allow delete: if false;
+    }
+
+    match /addresses/{addressId} {
+      allow read: if isSignedIn() && (resource.data.customerId == request.auth.uid || isStaff());
+      allow create: if isSignedIn() && request.resource.data.customerId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.customerId == request.auth.uid || isSuperAdmin());
+    }
+
+    match /clothingItems/{itemId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    match /systemSettings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    match /pricingVersions/{id} {
+      allow read: if isStaff();
+      allow write: if isSuperAdmin();
+    }
+
+    // Flyers: atomic reservation only when status transitions from 'available' -> 'reserved'
+    match /flyerBatches/{batchId} {
+      allow read: if isFlyerMgr() || isOpsManager();
+      allow create: if isFlyerMgr();
+      allow update: if isActive() && (
+        isFlyerMgr()
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['availableCount', 'reservedCount', 'consumedCount'])
+      );
+      allow delete: if false;
+    }
+
+    match /flyers/{code} {
+      allow get: if isSignedIn();
+      allow list: if isFlyerMgr() || isOpsManager();
+      allow create: if isFlyerMgr();
+      allow update: if isFlyerMgr()
+        || (isActive()
+            && resource.data.status == 'available'
+            && request.resource.data.status == 'reserved'
+            && request.resource.data.orderId is string)
+        || (isActive()
+            && role() in ['delivery_rep', 'operations_manager', 'super_admin']
+            && resource.data.status == 'reserved'
+            && request.resource.data.status == 'consumed');
+      allow delete: if false;
+    }
+
+    match /flyerMovements/{id} {
+      allow read: if isFlyerMgr() || isOpsManager();
+      allow create: if isActive();
+      allow update, delete: if false;
+    }
+
+    // Orders: Customers see only own; couriers see only assigned; price cannot be edited by customer/courier
+    match /orders/{orderId} {
+      allow read: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid
+        || (role() == 'delivery_rep' && (resource.data.pickupRepId == request.auth.uid || resource.data.deliveryRepId == request.auth.uid))
+        || (isStaff() && role() != 'delivery_rep')
+      );
+
+      allow create: if isActive()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.expectedQuantity >= 3
+        && request.resource.data.approvedPrice == null
+        && request.resource.data.status in ['created', 'awaiting_pickup'];
+
+      allow update: if isSuperAdmin()
+        || isOpsManager()
+        || (isActive() && role() == 'delivery_rep'
+            && (resource.data.pickupRepId == request.auth.uid || resource.data.deliveryRepId == request.auth.uid)
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedPrice', 'proposedPrice', 'customerId', 'flyerCode']))
+        || (isActive() && role() in ['operations_employee', 'ironing_employee', 'quality_control', 'delivery_manager']
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvedPrice']));
+
+      allow delete: if false;
+    }
+
+    // Plaintext delivery OTP readable STRICTLY by the owning customer and super_admin (NEVER couriers!)
+    match /orderDeliveryOtps/{orderId} {
+      allow read: if isSignedIn() && (resource.data.customerId == request.auth.uid || isSuperAdmin());
+      allow create, update: if isOpsManager() || isDeliveryMgr();
+      allow delete: if false;
+    }
+
+    match /orderStatusHistory/{id} {
+      allow read: if isSignedIn();
+      allow create: if isActive();
+      allow update, delete: if false;
+    }
+
+    // Immutable Financial Wallet Ledger
+    match /walletAccounts/{customerId} {
+      allow read: if isSignedIn() && (request.auth.uid == customerId || isFinance());
+      allow create: if isSignedIn() && request.auth.uid == customerId && request.resource.data.balance == 0;
+      allow update: if isFinance();
+      allow delete: if false;
+    }
+
+    match /walletTransactions/{txId} {
+      allow read: if isSignedIn() && (resource.data.customerId == request.auth.uid || isFinance());
+      allow create: if isFinance() && request.resource.data.amount > 0;
+      allow update, delete: if false;
+    }
+
+    match /serviceAreas/{id} {
+      allow read: if isSignedIn();
+      allow write: if isDeliveryMgr();
+    }
+
+    match /deliveryRoutes/{id} {
+      allow read: if isDeliveryMgr() || (isActive() && role() == 'delivery_rep' && resource.data.repId == request.auth.uid);
+      allow write: if isDeliveryMgr();
+    }
+
+    match /complaints/{id} {
+      allow read: if isSignedIn() && (resource.data.customerId == request.auth.uid || isSupport());
+      allow create: if isActive() && request.resource.data.customerId == request.auth.uid;
+      allow update: if isSupport();
+      allow delete: if false;
+    }
+
+    match /complaintMessages/{id} {
+      allow read: if isSignedIn() && (isSupport() || !resource.data.isInternal);
+      allow create: if isActive() && (isSupport() || request.resource.data.isInternal == false);
+      allow update, delete: if false;
+    }
+
+    match /notifications/{id} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isActive();
+      allow update: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow delete: if false;
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{id} {
+      allow read: if isOpsManager() || isFinance() || isSuperAdmin();
+      allow create: if isActive();
+      allow update, delete: if false;
+    }
+  }
+}

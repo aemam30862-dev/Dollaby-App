@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.dolaby_1.twa",
+      "sha256_cert_fingerprints": [
+        "82:E7:E1:25:04:0C:D2:AF:79:2E:C0:00:CD:F6:6C:24:A9:49:31:28:7E:34:A6:12:2D:63:00:04:8E:D7:4A:AE"
+      ]
+    }
+  }
+]

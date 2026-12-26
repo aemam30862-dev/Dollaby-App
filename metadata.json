@@ -1,0 +1,6 @@
+{
+  "name": "دولابي | DOLABY",
+  "description": "منصة دولابي المتكاملة لإدارة خدمة كي الملابس والاستلام والتوصيل، الطلبات، الفلايرز، العمليات، المحفظة، والتقارير.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
